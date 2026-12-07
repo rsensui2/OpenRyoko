@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { deepMerge, sanitizeChannelRouting } from "../api.js";
+import { deepMerge } from "../api.js";
+import { redactSecretValues } from "../config-redaction.js";
 
 /**
  * PUT /api/config deep-merges the incoming partial config into the on-disk one
@@ -97,7 +98,7 @@ describe("deepMerge and null", () => {
 describe("cross-instance token redaction", () => {
   it("masks channelRouting tokens and proxyViaToken for GET /api/config", () => {
     expect(
-      sanitizeChannelRouting({
+      redactSecretValues({
         C1: { url: "http://remote:7777", token: "sekret" },
         C2: "http://other:7777",
       }),

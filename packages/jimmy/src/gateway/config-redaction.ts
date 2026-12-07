@@ -1,6 +1,23 @@
 /** What GET /api/config shows in place of a secret. PUT /api/config leaves a
- *  value it gets back as this placeholder alone (see SANITIZED_KEYS in api.ts). */
+ *  value it gets back as this placeholder alone (see isSecretKey). */
 const REDACTED = "***";
+
+/**
+ * Compared without case, "_" or "-": token, botToken, user_token, signingSecret,
+ * clientSecret, password, apiKey, api_key, privateKey. Not maxTokens, apiKeyEnv,
+ * apiKeyFile, publicKey or sessionKey, which name a setting, not a secret.
+ */
+const SECRET_NAME = /(?:token|secret|password|passwd|apikey|privatekey)$/;
+
+/**
+ * Whether a config key holds a secret, told by how it is named. A fixed list of
+ * names missed the secrets a connector block keeps for the operator's own tools
+ * (a Slack user token, an OAuth client secret), and GET /api/config served them
+ * in the clear.
+ */
+export function isSecretKey(key: string): boolean {
+  return SECRET_NAME.test(key.toLowerCase().replace(/[-_]/g, ""));
+}
 
 type Mapping = Record<string, unknown>;
 
@@ -15,6 +32,20 @@ const own = (mapping: Mapping, key: string): unknown => (Object.hasOwn(mapping, 
 
 /** Nothing to hide in an empty value — and nothing to put back for it later. */
 const holdsSomething = (value: unknown): boolean => value !== undefined && value !== null && value !== "";
+
+/**
+ * A copy of `value` with every secret-named value that holds something
+ * replaced by the placeholder, at any depth. Used for the connectors block,
+ * whose only list (connectors.instances) carries an id on every item, so PUT
+ * can put each hidden value back from the stored item it was taken from.
+ */
+export function redactSecretValues(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactSecretValues);
+  if (!isMapping(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [key, isSecretKey(key) && holdsSomething(child) ? REDACTED : redactSecretValues(child)]),
+  );
+}
 
 /**
  * The two blocks of a custom MCP server entry that hold secrets as a rule: the
@@ -84,17 +115,17 @@ export function storedItemWithSameId(stored: unknown, item: unknown): Mapping | 
 }
 
 /**
- * `value` without its placeholders: every "***" under one of `secretKeys` is
+ * `value` without its placeholders: every "***" under a secret-named key is
  * left out, at any depth. For what a request adds where config.yaml has
  * nothing — "***" means "keep what is stored", and with nothing stored the
  * placeholder itself would be saved as the token.
  */
-export function withoutPlaceholders(value: unknown, secretKeys: ReadonlySet<string>): unknown {
-  if (Array.isArray(value)) return value.map((item) => withoutPlaceholders(item, secretKeys));
+export function withoutPlaceholders(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutPlaceholders);
   if (!isMapping(value)) return value;
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, child]): [string, unknown][] =>
-      secretKeys.has(key) && child === REDACTED ? [] : [[key, withoutPlaceholders(child, secretKeys)]],
+      isSecretKey(key) && child === REDACTED ? [] : [[key, withoutPlaceholders(child)]],
     ),
   );
 }

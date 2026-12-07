@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.7
+
+### Fixed
+
+- `GET /api/config` hides every secret under `connectors`, whatever the key is called and however deep it sits. It used to hide only `token`, `botToken`, `appToken`, `signingSecret` and `proxyViaToken` at the top of each connector block and route, so a value the gateway itself does not read (a Slack `userToken` kept for the operator's own tools, a `clientSecret`, a `password`, an `apiKey` in a nested block) was served in the clear. A key now counts as a secret when its name, compared without case, `_` or `-`, ends in `token`, `secret`, `password`, `passwd`, `apikey` or `privatekey`. Keys that name a setting rather than a secret, such as `maxTokens`, `apiKeyEnv`, `apiKeyFile` or `publicKey`, are left as they are.
+- `PUT /api/config` keeps the stored value wherever it gets `***` back under any such key, and does not write `***` where nothing is stored. Saving the document `GET` served keeps every secret it hid.
+
 ## 2026.11.25
 
 ### Added
