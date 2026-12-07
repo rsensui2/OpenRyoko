@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "source": "76 release tags, v0.1.0 to v2026.11.25",
+  "source": "77 release tags, v0.1.0 to v2026.12.7",
   "names": [
     "cron-manager",
     "find-and-install",
