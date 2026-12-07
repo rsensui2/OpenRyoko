@@ -2,7 +2,14 @@ import type { ModelManagement } from "../models/service.js";
 import { withConfigLock } from "../shared/config-lock.js";
 import { readConfigSnapshot, writeConfigDocument } from "../shared/config-file.js";
 import { CONFIG_CONFLICT_BODY, CONFIG_REVISION_HEADER, configForApi, isStaleConfigRevision } from "./config-revision.js";
-import { redactMcpSecrets, restoreCustomMcpSecrets, storedItemWithSameId, withoutPlaceholders } from "./config-redaction.js";
+import {
+  isSecretKey,
+  redactMcpSecrets,
+  redactSecretValues,
+  restoreCustomMcpSecrets,
+  storedItemWithSameId,
+  withoutPlaceholders,
+} from "./config-redaction.js";
 import { validateCommandJob } from "../cron/command.js";
 import { validateCronSchedule } from "../cron/validation.js";
 import type { IncomingMessage as HttpRequest, ServerResponse } from "node:http";
@@ -401,26 +408,6 @@ function serverError(res: ServerResponse, message: string): void {
   json(res, { error: message }, 500);
 }
 
-const SANITIZED_KEYS = new Set(["token", "botToken", "signingSecret", "appToken", "proxyViaToken", "apiKey"]);
-
-/** Mask the per-route bearer tokens inside connectors.*.channelRouting for
- *  GET /api/config. deepMerge already restores "***" placeholders on PUT —
- *  "token" is in SANITIZED_KEYS and the merge is recursive. */
-export function sanitizeChannelRouting(value: unknown): unknown {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([channel, route]) => [
-      channel,
-      route && typeof route === "object" && !Array.isArray(route)
-        ? {
-            ...(route as Record<string, unknown>),
-            token: (route as Record<string, unknown>).token ? "***" : undefined,
-          }
-        : route,
-    ]),
-  );
-}
-
 /** A new mapping without the null entries a client sent to delete keys. */
 function withoutRemovals(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
@@ -437,7 +424,7 @@ export function deepMerge(target: Record<string, unknown>, source: Record<string
     const sv = source[key];
     const tv = target[key];
     // Skip sanitized secret placeholders — keep original value
-    if (SANITIZED_KEYS.has(key) && sv === "***") continue;
+    if (isSecretKey(key) && sv === "***") continue;
     // JSON cannot carry `undefined`. An explicit null removes an optional
     // override, allowing clients to restore inherited/default behavior.
     // Unless null is what config.yaml already holds there: a section written
@@ -454,7 +441,7 @@ export function deepMerge(target: Record<string, unknown>, source: Record<string
       // minus the placeholders — there is nothing stored they could stand for.
       result[key] = sv.map((item: unknown) => {
         const matchTarget = storedItemWithSameId(tv, item);
-        return matchTarget ? deepMerge(matchTarget, item as Record<string, unknown>) : withoutPlaceholders(item, SANITIZED_KEYS);
+        return matchTarget ? deepMerge(matchTarget, item as Record<string, unknown>) : withoutPlaceholders(item);
       });
     } else if (sv && typeof sv === "object" && !Array.isArray(sv) && tv && typeof tv === "object" && !Array.isArray(tv)) {
       result[key] = deepMerge(tv as Record<string, unknown>, sv as Record<string, unknown>);
@@ -462,7 +449,7 @@ export function deepMerge(target: Record<string, unknown>, source: Record<string
       // A block config.yaml does not have: same rule, no placeholder is written,
       // and a null inside it (a removal) has nothing to remove, so it is left out
       // rather than stored as a literal null.
-      result[key] = withoutRemovals(withoutPlaceholders(sv, SANITIZED_KEYS));
+      result[key] = withoutRemovals(withoutPlaceholders(sv));
     }
   }
   return result;
@@ -2038,37 +2025,10 @@ Handle this as a priority request from a colleague.`;
       // The document on disk plus the revision of those bytes — see configForApi.
       const { config, revision } = configForApi(context.getConfig());
       res.setHeader(CONFIG_REVISION_HEADER, revision);
-      // Sanitize: remove any secrets/tokens from connectors
-      const rawConnectors = config.connectors || {};
-      const sanitizedConnectors: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(rawConnectors)) {
-        if (k === "instances" && Array.isArray(v)) {
-          sanitizedConnectors.instances = v.map((inst: any) => ({
-            ...inst,
-            token: inst?.token ? "***" : undefined,
-            signingSecret: inst?.signingSecret ? "***" : undefined,
-            botToken: inst?.botToken ? "***" : undefined,
-            appToken: inst?.appToken ? "***" : undefined,
-            proxyViaToken: inst?.proxyViaToken ? "***" : undefined,
-            channelRouting: sanitizeChannelRouting(inst?.channelRouting),
-          }));
-        } else if (v && typeof v === "object") {
-          sanitizedConnectors[k] = {
-            ...v,
-            token: (v as any)?.token ? "***" : undefined,
-            signingSecret: (v as any)?.signingSecret ? "***" : undefined,
-            botToken: (v as any)?.botToken ? "***" : undefined,
-            appToken: (v as any)?.appToken ? "***" : undefined,
-            proxyViaToken: (v as any)?.proxyViaToken ? "***" : undefined,
-            channelRouting: sanitizeChannelRouting((v as any)?.channelRouting),
-          };
-        } else {
-          sanitizedConnectors[k] = v;
-        }
-      }
+      // Hide every secret-named value under connectors, at any depth.
       const sanitized = {
         ...config,
-        connectors: sanitizedConnectors,
+        connectors: redactSecretValues(config.connectors || {}),
         ...(config.mcp ? { mcp: redactMcpSecrets(config.mcp) } : {}),
       };
       return json(res, sanitized);
